@@ -1,0 +1,13 @@
+server:
+  port: 8083
+spring:
+  application:
+    name: product-service
+  data:
+    mongodb:
+      uri: ${MONGO_URI:mongodb://localhost:27017/productdb}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus

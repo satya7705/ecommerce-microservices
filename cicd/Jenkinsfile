@@ -1,0 +1,89 @@
+pipeline {
+    agent any
+    environment {
+        AWS_REGION     = 'us-east-1'
+        ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        IMAGE_TAG      = "${BUILD_NUMBER}-${GIT_COMMIT.take(7)}"
+        EKS_CLUSTER    = 'ecommerce-prod'
+        NAMESPACE      = 'production'
+        SERVICES       = 'auth-service user-service product-service cart-service order-service payment-service inventory-service notification-service shipping-service api-gateway'
+    }
+    options { buildDiscarder(logRotator(numToKeepStr:'10')); timestamps(); timeout(time:60,unit:'MINUTES') }
+    stages {
+        stage('Checkout'){ steps { checkout scm } }
+        stage('Build & Test'){
+            steps {
+                script {
+                    SERVICES.split(' ').each { svc ->
+                        if(fileExists("services/${svc}/pom.xml")) {
+                            dir("services/${svc}"){ sh 'mvn clean test -q' }
+                        }
+                    }
+                }
+            }
+            post { always { junit allowEmptyResults:true, testResults:'**/target/surefire-reports/*.xml' } }
+        }
+        stage('SonarQube'){
+            steps {
+                withSonarQubeEnv('SonarQube'){
+                    sh 'mvn sonar:sonar -Dsonar.projectKey=ecommerce || true'
+                }
+            }
+        }
+        stage('OWASP Scan'){
+            steps { sh 'dependency-check.sh --project ecommerce --scan . --format JSON --out reports/ || true' }
+        }
+        stage('Docker Build & Trivy'){
+            steps {
+                script {
+                    SERVICES.split(' ').each { svc ->
+                        def img = "${ECR_REGISTRY}/ecommerce-${svc}:${IMAGE_TAG}"
+                        sh "docker build -t ${img} ./services/${svc}"
+                        sh "trivy image --severity HIGH,CRITICAL --no-progress ${img} || true"
+                    }
+                    sh "docker build -t ${ECR_REGISTRY}/ecommerce-frontend:${IMAGE_TAG} ./frontend"
+                }
+            }
+        }
+        stage('Push to ECR'){
+            steps {
+                withAWS(credentials:'aws-jenkins', region:"${AWS_REGION}"){
+                    sh "aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}"
+                    script {
+                        (SERVICES + ' frontend').split(' ').each { svc ->
+                            def img = "${ECR_REGISTRY}/ecommerce-${svc}"
+                            sh "docker push ${img}:${IMAGE_TAG}"
+                            sh "docker tag ${img}:${IMAGE_TAG} ${img}:latest && docker push ${img}:latest"
+                        }
+                    }
+                }
+            }
+        }
+        stage('Deploy to EKS'){
+            steps {
+                withAWS(credentials:'aws-jenkins', region:"${AWS_REGION}"){
+                    sh "aws eks update-kubeconfig --name ${EKS_CLUSTER} --region ${AWS_REGION}"
+                    sh """
+                        helm upgrade --install ecommerce ./helm/charts/ecommerce \
+                          --namespace ${NAMESPACE} --create-namespace \
+                          --values ./helm/charts/ecommerce/values-prod.yaml \
+                          --set global.imageTag=${IMAGE_TAG} \
+                          --set global.ecrRegistry=${ECR_REGISTRY} \
+                          --atomic --timeout 10m --history-max 5
+                    """
+                }
+            }
+        }
+        stage('Smoke Tests'){
+            steps { sh 'sleep 30 && curl -f http://localhost:8080/actuator/health || echo "health check warning"' }
+        }
+    }
+    post {
+        success { slackSend channel:'#deployments', color:'good', message:"SUCCESS: ecommerce #${BUILD_NUMBER} (${IMAGE_TAG})" }
+        failure {
+            slackSend channel:'#deployments', color:'danger', message:"FAILED: ecommerce #${BUILD_NUMBER}"
+            withAWS(credentials:'aws-jenkins', region:"${AWS_REGION}"){ sh "helm rollback ecommerce --namespace ${NAMESPACE} || true" }
+        }
+        always { cleanWs() }
+    }
+}

@@ -1,0 +1,24 @@
+global:
+  imageTag: latest
+  ecrRegistry: ""
+  environment: prod
+  imagePullPolicy: Always
+
+services:
+  auth:     { enabled: true, replicas: 2, port: 8081, dbName: authdb }
+  user:     { enabled: true, replicas: 2, port: 8082, dbName: userdb }
+  product:  { enabled: true, replicas: 2, port: 8083 }
+  cart:     { enabled: true, replicas: 2, port: 8084 }
+  order:    { enabled: true, replicas: 2, port: 8085, dbName: orderdb }
+  payment:  { enabled: true, replicas: 2, port: 8086, dbName: paymentdb }
+  inventory:{ enabled: true, replicas: 2, port: 8087, dbName: inventorydb }
+  notification: { enabled: true, replicas: 1, port: 8088 }
+  shipping: { enabled: true, replicas: 2, port: 8089 }
+  gateway:  { enabled: true, replicas: 2, port: 8080 }
+  frontend: { enabled: true, replicas: 2, port: 3000 }
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilization: 70

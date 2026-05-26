@@ -1,0 +1,9 @@
+global:
+  environment: prod
+services:
+  auth:    { replicas: 3 }
+  product: { replicas: 3 }
+  order:   { replicas: 3 }
+  gateway: { replicas: 3 }
+autoscaling:
+  maxReplicas: 20
